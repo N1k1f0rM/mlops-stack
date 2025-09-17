@@ -10,3 +10,6 @@ dags/
 config/
 plugins/
 jupyter_data/
+
+useful/
+minio/
