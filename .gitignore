@@ -3,3 +3,10 @@
 .idea/
 
 .venv/
+
+
+logs/
+dags/
+config/
+plugins/
+jupyter_data/
