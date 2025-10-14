@@ -16,10 +16,13 @@ x-airflow-common:
     - ${AIRFLOW_PROJ_DIR:-.}/logs:/opt/airflow/logs
     - ${AIRFLOW_PROJ_DIR:-.}/plugins:/opt/airflow/plugins
     - ${AIRFLOW_PROJ_DIR:-.}/config:/opt/airflow/config
-  user: ${AIRFLOW_UID}
+    - /var/run/docker.sock:/var/run/docker.sock
+  user: "0:0" #${AIRFLOW_UID}
   depends_on:
     &airflow-common-depends-on
     postgres:
+      condition: service_healthy
+    minio1:
       condition: service_healthy
 
 services:
@@ -37,6 +40,47 @@ services:
       retries: 5
       start_period: 20s
     restart: always
+
+  minio1:
+    image: minio/minio
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    expose:
+      - "9000"
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD}
+      MINIO_REGION_NAME: ${AWS_DEFAULT_REGION}
+    volumes:
+      - minio-store:/s3data
+    command: server --console-address ":9001" /s3data
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "http://localhost:9000/minio/health/live"]
+      interval: 20s
+      timeout: 15s
+      retries: 5
+      start_period: 20s
+
+  minio-init:
+    image: minio/mc
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD}
+    depends_on:
+      minio1:
+        condition: service_healthy
+    entrypoint: >
+      /bin/sh -c "
+      until (/usr/bin/mc alias set minio http://minio1:9000 ${MINIO_ROOT_USER} ${MINIO_ROOT_PASSWORD}) do 
+      echo 'Waiting for minio...' && sleep 2; 
+      done;
+      /usr/bin/mc mb minio/mlflow-bucket || true;
+      /usr/bin/mc mb minio/jupyter-data || true;
+      /usr/bin/mc mb minio/airflow-logs || true;
+      /usr/bin/mc mb minio/airflow-data || true;
+      echo 'MinIO buckets initialized';
+      "
 
   airflow-webserver:
     <<: *airflow-common
@@ -135,23 +179,47 @@ services:
   mlflow-service:
     image: ghcr.io/mlflow/mlflow:v2.15.1
     environment:
-      MLFLOW_S3_ENDPOINT_URL: ${AWS_ENDPOINT_URL}
-      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID}
-      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY}
+      MLFLOW_S3_ENDPOINT_URL: "http://minio1:9000"
+      AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER}
+      AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD}
       AWS_DEFAULT_REGION: ${AWS_DEFAULT_REGION}
-    command:
+    command: ##--default-artifact-root s3://mlflow-bucket/mlflow --serve-artifacts \ 
       - bash
       - -c
       - |
         pip install boto3 --quiet
+        python -c "
+        import boto3
+        import os
+        from urllib.parse import urlparse
+        
+        aws_access_key = os.getenv('AWS_ACCESS_KEY_ID')
+        aws_secret_key = os.getenv('AWS_SECRET_ACCESS_KEY')
+        
+        s3 = boto3.client('s3', 
+                          endpoint_url = "http://minio1:9000", 
+                          aws_access_key_id=aws_access_key,
+                          aws_secret_access_key=aws_secret_key)
+        
+        bucket = "mlflow-bucket"
+        
+        try:
+            s3.head_bucket(Bucket=bucket)
+            print(f"Bucket {bucket} exists")
+        except:
+            s3.create_bucket(Bucket=bucket)
+            print(f"Bucket {bucket} created")
+        "
         mlflow server --host 0.0.0.0 \
-            --default-artifact-root s3://${AWS_BUCKET}/mlflow --serve-artifacts
+            --default-artifact-root s3://mlflow-bucket --serve-artifacts
     expose:
       - "5000"
     ports:
       - "5050:5000"
     volumes:
-      - mlflow-data:/mlflow
+      - mlflow-data:/mlflow-bucket
+    depends_on:
+      - minio1
 
   jupyter:
     image: jupyter/datascience-notebook:notebook-6.5.4
@@ -160,24 +228,48 @@ services:
     ports:
       - "8889:8888"
     volumes:
-      - ./jupyter_data:/home/jup/
-      - ./dags:/home/jup/dags
+      - ./jupyter_data:/home/jovyan/  # потому что дефолтный пользователь
+      - ./dags:/home/jovyan/dags  # потому что дефолтный пользователь
     environment:
       MLFLOW_TRACKING_URI: http://mlflow-service:5000
-      AWS_ENDPOINT_URL: ${AWS_ENDPOINT_URL}
-      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID}
-      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY}
+      AWS_ENDPOINT_URL: "http://minio1:9000"
+      AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER}
+      AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD}
       AWS_DEFAULT_REGION: ${AWS_DEFAULT_REGION}
-    depends_on:
-      - mlflow-service
     command:
       - bash
       - -c
       - |
         pip install mlflow==2.15.1 --quiet
         pip install boto3 --quiet
+        
+        python -c "
+        import boto3
+        import os
+        
+        aws_access_key = os.getenv('AWS_ACCESS_KEY_ID')
+        aws_secret_key = os.getenv('AWS_SECRET_ACCESS_KEY')
+        
+        s3 = boto3.client("s3", 
+                          "http://minio1:9000",
+                          aws_access_key_id=aws_access_key,
+                          aws_secret_access_key=aws_secret_key)
+        
+        bucket = "jupyter-bucket"
+        
+        try:
+            s3.head_bucket(Bucket=bucket)
+            print(f'Bucket {bucket} exists')
+        except:
+            s3.create_bucket(Bucket=bucket)
+            print(f'Bucket {bucket} created')
+        "
         start-notebook.sh --NotebookApp.token=''
+    depends_on:
+      - minio1
+      - mlflow-service
 
 volumes:
   airflow-db-volume:
   mlflow-data:
+  minio-store:
