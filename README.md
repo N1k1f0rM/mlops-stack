@@ -2,10 +2,7 @@
 
 ![Apache Airflow](https://img.shields.io/badge/Apache%20Airflow-017CEE?style=for-the-badge&logo=Apache%20Airflow&logoColor=white)
 ![MLflow](https://img.shields.io/badge/MLflow-%23d9ead3?style=for-the-badge&logo=mlflow&logoColor=blue)
-![AWS S3](https://img.shields.io/badge/Amazon%20S3-569A31?style=for-the-badge&logo=amazon-s3&logoColor=white)
-![Static Badge](https://img.shields.io/badge/MiniO?style=for-the-badge&logo=minio&logoColor=red)
-
-
+![MinIO](https://img.shields.io/badge/MinIO-7B3F00?style=for-the-badge&logo=minio&logoColor=white)
 
 
 Здесь показан способ разворачивания MLops инструментов
